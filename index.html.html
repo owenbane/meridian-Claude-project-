@@ -1,0 +1,105 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Meridian face analysis</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,500&family=Manrope:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0d1220;--s:#161d30;--l:#2a3450;--t:#ece9e2;--m:#98a1ba;--a:#a9c1ff;--w:#f0c987}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:15px/1.55 Manrope,system-ui,sans-serif}
+main{max-width:980px;margin:auto;padding:24px 16px 60px}h1,h2,.big{font-family:Fraunces,serif;font-weight:300;line-height:1.1}h1{font-size:2.4rem;margin:12px 0}h2{margin:36px 0 12px}
+p,small{color:var(--m)}button,.btn,select{font:600 14px Manrope,sans-serif;background:var(--s);color:var(--t);border:1px solid var(--l);border-radius:99px;padding:11px 18px;cursor:pointer}
+.btn{display:inline-block}.pri,button.on{background:var(--a);color:var(--bg)}.row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}input{display:none}
+canvas{width:100%;border-radius:18px;display:block}.hide{display:none}.grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+.card{background:var(--s);border:1px solid var(--l);border-radius:14px;padding:14px;cursor:pointer;transition:border-color .2s}.card.on{border-color:var(--a)}
+.card b{float:right;font:500 1.5rem Fraunces,serif}.bar{height:3px;background:var(--l);margin:8px 0}.bar i{display:block;height:100%;width:0;background:var(--a);transition:width 1s}
+.top{display:grid;gap:20px}@media(min-width:760px){.top{grid-template-columns:1fr 1fr;align-items:start}}.big{font-size:6rem}
+svg{width:100%;max-width:420px}.warn{color:var(--w)}@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<main>
+<h1>Meridian</h1>
+<p>Measure your facial proportions from one photo. Free, and analyzed on your device.</p>
+<div class="row">
+<label class="btn pri">Take photo<input type="file" accept="image/*" capture="user"></label>
+<label class="btn">Upload photo<input type="file" accept="image/*"></label>
+<select id="ref" aria-label="Reference proportions"><option value="0">Masculine reference</option><option value="1">Feminine reference</option></select>
+<select id="skin" aria-label="Skin type"><option>Normal skin</option><option>Oily skin</option><option>Dry skin</option><option>Acne-prone skin</option></select>
+</div>
+<small>Best results: face the camera level, relaxed mouth, hair off forehead, even light, camera at arm’s length or farther.</small>
+<p id="msg" role="status"></p>
+<div id="out" class="hide">
+<div class="top"><div><canvas id="c"></canvas><div class="row" id="modes"></div></div>
+<div><div class="big" id="score"></div><p>Harmony score out of 100. A geometric estimate, not a verdict on how attractive you are.</p><svg id="radar" viewBox="-160 -135 320 270" role="img" aria-label="Metric radar chart"></svg></div></div>
+<h2>Scorecards</h2><p>Tap a card to draw its measurement on your photo.</p><div class="grid" id="cards"></div>
+<h2>Report</h2><div class="grid" id="report"></div>
+<h2>Your plan</h2><div class="grid" id="plan"></div>
+<div class="row"><button id="clear">Clear photo and results</button></div>
+</div>
+<h2>Limits</h2>
+<p>Landmarks come from Google’s MediaPipe Face Landmarker. Distances are measured in 2D; the reference targets and scoring curves are heuristics based loosely on aesthetic conventions, not validated science. Lens distance, head pose, lighting and expression change results. Chin projection and true hairline can’t be measured from a front photo. Beauty varies across cultures and people. If checking your score starts to feel bad or compulsive, stop and talk to someone you trust.</p>
+</main>
+<script type="module">
+const $=s=>document.querySelector(s),V='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+let model,img,P,M,mode='Mesh',pick=null,base=document.createElement('canvas');
+async function load(){if(model)return model;const v=await import(V+'/vision_bundle.mjs');
+return model=await v.FaceLandmarker.createFromOptions(await v.FilesetResolver.forVisionTasks(V+'/wasm'),{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task'},runningMode:'IMAGE',numFaces:2})}
+document.querySelectorAll('input').forEach(i=>i.onchange=async()=>{const f=i.files[0];i.value='';if(!f)return;
+$('#msg').textContent='Analyzing… the first run downloads the model.';
+try{const b=await createImageBitmap(f,{imageOrientation:'from-image'}),k=Math.min(1,900/Math.max(b.width,b.height));
+base.width=b.width*k;base.height=b.height*k;base.getContext('2d').drawImage(b,0,0,base.width,base.height);
+const r=(await load()).detect(base).faceLandmarks;
+if(r.length!==1)return $('#msg').textContent=r.length?'More than one face found. Use a photo with just you.':'No face found. Try a clearer, front-facing photo.';
+analyze(r[0].map(p=>[p.x*base.width,p.y*base.height]))}catch(e){$('#msg').textContent='Could not analyze: '+e.message+'. Check your connection, or try a JPEG in Chrome or Safari.'}});
+const D=(a,b)=>Math.hypot(P[a][0]-P[b][0],P[a][1]-P[b][1]),X=i=>P[i][0],Y=i=>P[i][1],avg=a=>a.reduce((s,v)=>s+v,0)/a.length;
+const S=(v,t,w)=>Math.max(1,Math.round(100*Math.exp(-.5*((v-t)/w)**2))),n=v=>v.toFixed(2);
+function analyze(raw){
+const cx=base.width/2,cy=base.height/2,a=Math.atan2(raw[263][1]-raw[33][1],raw[263][0]-raw[33][0]),C=Math.cos(-a),N=Math.sin(-a);
+P=raw.map(([x,y])=>[cx+(x-cx)*C-(y-cy)*N,cy+(x-cx)*N+(y-cy)*C]);
+img=document.createElement('canvas');img.width=base.width;img.height=base.height;const g=img.getContext('2d');g.translate(cx,cy);g.rotate(-a);g.drawImage(base,-cx,-cy);
+const warn=[],l=X(1)-X(234),r=X(454)-X(1);
+if(Math.abs(l-r)/(l+r)>.12)warn.push('your head looks turned');if(D(13,14)/D(61,291)>.08)warn.push('your mouth is open');if(Math.abs(a)>.17)warn.push('your head was tilted (auto-levelled)');if(D(234,454)<220)warn.push('the face is small or low resolution');
+$('#msg').innerHTML=warn.length?`<span class="warn">Lower confidence: ${warn.join(', ')}. A retake is recommended.</span>`:'Photo checks passed.';
+compute();$('#out').classList.remove('hide')}
+function compute(){const f=+$('#ref').value,W=D(234,454),H=D(10,152),mid=avg([X(10),X(168),X(2),X(152)]);
+const pairs=[[33,263],[133,362],[61,291],[129,358],[234,454],[172,397],[105,334]];
+const asym=avg(pairs.map(([i,j])=>Math.hypot((mid-X(i))-(X(j)-mid),Y(i)-Y(j))))/W;
+const brow=(Y(105)+Y(334))/2,u=brow-Y(10),m=Y(2)-brow,lo=Y(152)-Y(2);
+const xs=[234,33,133,362,263,454].map(X),fifth=xs.slice(1).map((x,i)=>(x-xs[i])/(xs[5]-xs[0]));
+const jr=D(172,397)/W,eye=(D(33,133)+D(362,263))/2,ic=D(133,362)/eye;
+const tilt=avg([[133,33],[362,263]].map(([i,o])=>Math.atan2(Y(i)-Y(o),Math.abs(X(o)-X(i)))*180/Math.PI));
+const bh=(D(52,159)+D(282,386))/2/eye,nose=D(129,358)/D(133,362),lip=D(14,17)/Math.max(1,D(0,13)),ch=(Y(152)-Y(13))/(Y(13)-Y(2)),mn=D(61,291)/D(129,358);
+const side=pairs.flat(),seg=pairs.map(p=>p);
+M=[['Symmetry',S(asym,0,.035),`Mirror mismatch ${(asym*100).toFixed(1)}% of face width`,'Compares paired points across your midline. Small asymmetry is normal.',seg,'M'],
+['Facial thirds',S(lo/m,1,.16),`Upper ${n(u/m)} : middle 1 : lower ${n(lo/m)}`,'Scores middle against lower. Upper is shown only, since the model stops below the hairline.',[10,brow,2,152],'H'],
+['Facial fifths',S(avg(fifth.map(v=>Math.abs(v-.2))),0,.035),fifth.map(v=>Math.round(v*100)).join(' / ')+' %','Five equal widths is the classic convention.',[234,33,133,362,263,454],'V'],
+['Jaw definition',S(jr,f?.76:.8,.055),`Jaw ÷ cheek width ${n(jr)}`,'Estimate: measures jaw width, not edge sharpness or leanness.',[[234,172],[172,152],[152,397],[397,454]],'M'],
+['Cheekbones',S(1/jr,f?1.32:1.25,.11),`Cheek ÷ jaw width ${n(1/jr)}`,'Estimate from width taper; depth isn’t measured.',[[234,454],[172,397]],'M'],
+['Chin (proxy)',S(ch,2,.4),`Lower mouth to chin ratio ${n(ch)}`,'Vertical chin height only. Forward projection needs a profile photo.',[[2,13],[13,152]],'M'],
+['Eye spacing',S(ic,1.1,.2),`Gap ÷ eye width ${n(ic)}`,'Near one eye width apart is the convention.',[[33,133],[133,362],[362,263]],'M'],
+['Canthal tilt',S(tilt,f?6:4,4),`${tilt.toFixed(1)}° outer corner ${tilt>=0?'up':'down'}`,'Angle from inner to outer eye corner.',[[133,33],[362,263]],'M'],
+['Brow position',S(bh,f?.65:.52,.18),`Brow gap ${n(bh)} eye widths`,'Grooming and expression affect this.',[[70,105],[105,107],[336,334],[334,300],[52,159],[282,386]],'M'],
+['Nose',S(nose,1.05,.2),`Width ÷ eye gap ${n(nose)}`,'Frontal width only; profile shape isn’t assessed.',[[129,358],[168,2],[133,362]],'M'],
+['Lips',S(lip,1.5,.5),`Lower ÷ upper lip ${n(lip)}`,'Expression changes lip shape.',[[0,13],[14,17],[61,291]],'M'],
+['Harmony',Math.round((S(mn,1.5,.22)+S(W/H,.82,.08))/2),`Mouth/nose ${n(mn)}, width/height ${n(W/H)}`,'How features relate to each other and face outline.',[[61,291],[129,358],[234,454],[10,152]],'M']];
+const total=Math.round(M.reduce((s,m,i)=>s+m[1]*(i?1:2),0)/13);
+let t0=performance.now();(function tick(t){const k=Math.min(1,(t-t0)/900);$('#score').textContent=Math.round(total*Math.max(0,k));if(k<1)requestAnimationFrame(tick)})(t0);
+$('#cards').innerHTML=M.map((m,i)=>`<div class="card" tabindex="0" data-i="${i}"><b>${m[1]}</b><strong>${m[0]}</strong><div class="bar"><i data-w="${m[1]}"></i></div>${m[2]}<br><small>${m[3]}</small></div>`).join('');
+setTimeout(()=>document.querySelectorAll('.bar i').forEach(e=>e.style.width=e.dataset.w+'%'),60);
+document.querySelectorAll('.card').forEach(c=>c.onclick=c.onkeydown=e=>{if(e.key&&e.key!=='Enter')return;pick=+c.dataset.i;mode='Metric';document.querySelectorAll('.card').forEach(x=>x.classList.toggle('on',x===c));modes();draw();$('#c').scrollIntoView({behavior:'smooth',block:'center'})});
+const pt=(i,r)=>{const q=i/12*2*Math.PI;return[Math.sin(q)*r,-Math.cos(q)*r]};
+$('#radar').innerHTML=[25,50,75,100].map(r=>`<polygon fill="none" stroke="#2a3450" points="${M.map((_,i)=>pt(i,r))}"/>`).join('')+`<polygon fill="#a9c1ff33" stroke="#a9c1ff" points="${M.map((m,i)=>pt(i,m[1]))}"/>`+M.map((m,i)=>{const[x,y]=pt(i,115);return`<text x="${x}" y="${y}" fill="#98a1ba" font-size="9" text-anchor="${Math.abs(x)<5?'middle':x>0?'start':'end'}">${m[0].replace(/ \(.*|Facial /,'')}</text>`}).join('');
+const card=(h,t)=>`<div class="card"><strong>${h}</strong><p>${t}</p></div>`,rank=[...M].sort((a,b)=>b[1]-a[1]),list=a=>a.map(m=>`${m[0]} (${m[1]})`).join(', ');
+$('#report').innerHTML=card('Closest to reference',list(rank.slice(0,3)))+card('Furthest from reference',list(rank.slice(-3))+'. Bone structure isn’t a flaw to fix; presentation is where you have control.');
+const shape=W/H<.77?'long':jr>.83?(W/H>.87?'round':'square'):jr<.76?'heart':'oval';
+const hair={long:'Keep sides fuller and top moderate; a textured fringe shortens the look.',round:'Add height on top and keep sides tighter.',square:'A textured crop or side part suits a strong jaw; soften with length if you like.',heart:'Medium length with a fringe or side sweep balances the forehead.',oval:'Most cuts work. Choose for your hair texture and upkeep.'};
+const beard={long:'Fuller on the cheeks, short at the chin.',round:'Shorter cheeks, a little length at the chin, crisp neckline.',square:'Even stubble keeps the jaw visible.',heart:'A fuller short beard adds width to the lower face.',oval:'Stubble or a short boxed beard both work.'};
+const sk={'Normal skin':'Gentle cleanser and a light moisturizer.','Oily skin':'Gel cleanser, oil-free moisturizer, niacinamide if you want.','Dry skin':'Creamy cleanser and a ceramide moisturizer on damp skin.','Acne-prone skin':'Gentle cleanser plus benzoyl peroxide or adapalene, introduced slowly. See a dermatologist if it persists or scars.'};
+$('#plan').innerHTML=card(`Hair (${shape} face, estimated)`,hair[shape])+(f?card('Makeup and accessories','Glasses or earrings that contrast your face shape; light makeup is optional.'):card('Facial hair',beard[shape]))+card('Skincare',sk[$('#skin').value]+' Daily SPF 30+. Skin isn’t scored from the photo.')+card('Brows',(M[8][1]<70?'Tidy strays and fill sparingly; a barber or brow artist can shape them to change the apparent height.':'Your brow spacing is near reference. Just tidy strays.'))+card('Presentation','Stand tall, shoot at eye level from arm’s length or farther, face soft window light, and wear well-fitted collars.')+card('Basics that show','Consistent sleep, training, hydration and dental care do more than any trick.');
+modes();draw()}
+function modes(){$('#modes').innerHTML=['Photo','Mesh','Thirds','Fifths','Midline','Metric'].filter(x=>x!=='Metric'||pick!==null).map(x=>`<button class="${x===mode?'on':''}">${x}</button>`).join('');
+document.querySelectorAll('#modes button').forEach(b=>b.onclick=()=>{mode=b.textContent;modes(true);draw()});}
+document.addEventListener('click',e=>{if(e.target.closest('#cards .card')){mode='Metric';modes();draw()}});
+function draw(){const c=$('#c');c.width=img.width;c.height=img.height;const g=c.getContext('2d');g.drawImage(img,0,0);g.strokeStyle=g.fillStyle='#bcd0ff';g.lineWidth=Math.max(1.5,img.width/400);
+const line=(a,b,x,y)=>{g.beginPath();g.moveTo(a,b);g.lineTo(x,y);g.stroke()},dot=i=>{g.beginPath();g.arc(X(i),Y(i),g.lineWidth*(mode==='Mesh'?.7:1.8),0,7);g.fill()};
+const hs=a=>a.forEach(y=>line(X(234),y,X(454),y)),vs=a=>a.forEach(i=>line(X(i),Y(10),X(i),Y(152))),th=()=>hs([Y(10),(Y(105)+Y(334))/2,Y(2),Y(152)]),fi=()=>vs([234,33,133,362,263,454]);
+if(mode==='Mesh')P.forEach((_,i)=>dot(i));if(mode==='Thirds')th();if(mode==='Fifths')fi();if(mode==='Midline')line(avg([X(10),X(168),X(2),X(152)]),Y(10),avg([X(10),X(168),X(2),X(152)]),Y(152));
+if(mode==='Metric'&&pick!==null){const m=M[pick];if(m[5]==='H')th();else if(m[5]==='V')fi();else m[4].forEach(([a,b])=>{line(X(a),Y(a),X(b),Y(b));dot(a);dot(b)})}}
+$('#ref').onchange=$('#skin').onchange=()=>P&&compute();
+$('#clear').onclick=()=>location.reload();
+</script></html>
